@@ -11,8 +11,8 @@ const nextConfig = {
   images: {
     unoptimized: true,
   },
-  experimental: {
-    turbo: false,
+  turbopack: {
+    root: __dirname,
   },
 };
 

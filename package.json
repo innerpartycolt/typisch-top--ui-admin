@@ -6,11 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "predeploy": "npm run build",
+    "deploy": "node scripts/deploy.js"
   },
   "dependencies": {
-    "@carbon/react": "^1.99.0",
-    "@carbon/styles": "^1.98.0",
+    "@carbon/react": "1.99.0",
+    "@carbon/styles": "1.98.0",
     "next": "16.1.4",
     "react": "19.2.3",
     "react-dom": "19.2.3"
@@ -19,5 +21,8 @@
     "babel-plugin-react-compiler": "1.0.0",
     "eslint": "^9",
     "eslint-config-next": "16.1.4"
+  },
+  "engines": {
+    "node": ">=20.9.0"
   }
 }

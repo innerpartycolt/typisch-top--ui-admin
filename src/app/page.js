@@ -45,9 +45,46 @@ function truncateText(text, maxLength = 100) {
   return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
 }
 
+function toEpochSeconds(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+}
+
+function compareStoriesDesc(a, b) {
+  const aPrimary = toEpochSeconds(a?.created_at || a?.updated_at);
+  const bPrimary = toEpochSeconds(b?.created_at || b?.updated_at);
+  if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+
+  const aUpdated = toEpochSeconds(a?.updated_at);
+  const bUpdated = toEpochSeconds(b?.updated_at);
+  if (aUpdated !== bUpdated) return bUpdated - aUpdated;
+
+  const aId = String(a?.story_id || "");
+  const bId = String(b?.story_id || "");
+  if (aId === bId) return 0;
+  return bId.localeCompare(aId);
+}
+
+function normalizeStories(items) {
+  const arr = Array.isArray(items) ? [...items] : [];
+  arr.sort(compareStoriesDesc);
+  return arr.slice(0, 50);
+}
+
+function buildRows(items) {
+  const arr = Array.isArray(items) ? items : [];
+  return arr.slice(0, 50).map((item) => ({
+    id: item.story_id,
+    story_id: item.story_id,
+    user_id: item.user_id,
+    created_at: formatViennaTime(item.created_at),
+    updated_at: formatViennaTime(item.updated_at),
+    text: truncateText(item.text),
+  }));
+}
+
 export default function Home() {
   const [activeIndex, setActiveIndex] = useState(0);
-  const [rowsByStatus, setRowsByStatus] = useState({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [rawByStatus, setRawByStatus] = useState({});
@@ -63,8 +100,51 @@ export default function Home() {
       { key: "updated_at", header: "Updated" },
       { key: "text", header: "Text" },
     ],
-    []
+    [],
   );
+
+  const currentStatus = STATUS_TABS[activeIndex].key;
+  const currentItems = useMemo(
+    () => rawByStatus[currentStatus] || [],
+    [rawByStatus, currentStatus],
+  );
+  const currentRows = useMemo(() => buildRows(currentItems), [currentItems]);
+
+  const rawLookup = useMemo(() => {
+    return currentItems.reduce((acc, item) => {
+      acc[item.story_id] = item;
+      return acc;
+    }, {});
+  }, [currentItems]);
+
+  function moveSelectedStory(toStatus) {
+    const story = selectedStory;
+    if (!story) return;
+
+    const nowEpoch = Math.floor(Date.now() / 1000);
+    const storyId = story.story_id;
+
+    setRawByStatus((prev) => {
+      const fromStatus = "PENDING";
+      const from = Array.isArray(prev[fromStatus]) ? prev[fromStatus] : [];
+      const to = Array.isArray(prev[toStatus]) ? prev[toStatus] : [];
+
+      const moved = {
+        ...story,
+        status: toStatus,
+        updated_at: nowEpoch,
+      };
+
+      const nextFrom = from.filter((i) => i.story_id !== storyId);
+      const nextTo = [moved, ...to.filter((i) => i.story_id !== storyId)];
+
+      return {
+        ...prev,
+        [fromStatus]: normalizeStories(nextFrom),
+        [toStatus]: normalizeStories(nextTo),
+      };
+    });
+  }
 
   useEffect(() => {
     const status = STATUS_TABS[activeIndex].key;
@@ -81,13 +161,11 @@ export default function Home() {
 
     setLoading(true);
     setError("");
-    fetch(`https://api.typisch.top/stories?status=${status}`,
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    )
+    fetch(`https://api.typisch.top/stories?status=${status}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -97,17 +175,7 @@ export default function Home() {
       })
       .then((data) => {
         const items = Array.isArray(data.items) ? data.items : [];
-        const rows = items.slice(0, 50).map((item) => ({
-          id: item.story_id,
-          story_id: item.story_id,
-          user_id: item.user_id,
-          created_at: formatViennaTime(item.created_at),
-          updated_at: formatViennaTime(item.updated_at),
-          text: truncateText(item.text),
-          _raw: item,
-        }));
-        setRowsByStatus((prev) => ({ ...prev, [status]: rows }));
-        setRawByStatus((prev) => ({ ...prev, [status]: items }));
+        setRawByStatus((prev) => ({ ...prev, [status]: normalizeStories(items) }));
       })
       .catch((err) => {
         setError(err.message || "Failed to load stories.");
@@ -119,16 +187,6 @@ export default function Home() {
       })
       .finally(() => setLoading(false));
   }, [activeIndex]);
-
-  const currentStatus = STATUS_TABS[activeIndex].key;
-  const currentRows = rowsByStatus[currentStatus] || [];
-  const rawLookup = useMemo(() => {
-    const items = rawByStatus[currentStatus] || [];
-    return items.reduce((acc, item) => {
-      acc[item.story_id] = item;
-      return acc;
-    }, {});
-  }, [rawByStatus, currentStatus]);
 
   return (
     <div style={{ padding: "2rem" }}>
@@ -219,11 +277,21 @@ export default function Home() {
         />
         <ModalBody>
           <div style={{ display: "grid", gap: "0.5rem" }}>
-            <div><strong>Story ID:</strong> {selectedStory?.story_id || ""}</div>
-            <div><strong>Created:</strong> {formatViennaTime(selectedStory?.created_at)}</div>
-            <div><strong>Updated:</strong> {formatViennaTime(selectedStory?.updated_at)}</div>
-            <div><strong>User:</strong> {selectedStory?.user_id || ""}</div>
-            <div><strong>Text:</strong></div>
+            <div>
+              <strong>Story ID:</strong> {selectedStory?.story_id || ""}
+            </div>
+            <div>
+              <strong>Created:</strong> {formatViennaTime(selectedStory?.created_at)}
+            </div>
+            <div>
+              <strong>Updated:</strong> {formatViennaTime(selectedStory?.updated_at)}
+            </div>
+            <div>
+              <strong>User:</strong> {selectedStory?.user_id || ""}
+            </div>
+            <div>
+              <strong>Text:</strong>
+            </div>
             <div style={{ whiteSpace: "pre-wrap" }}>{selectedStory?.text || ""}</div>
           </div>
         </ModalBody>
@@ -246,12 +314,15 @@ export default function Home() {
                         headers: {
                           Authorization: `Bearer ${token}`,
                         },
-                      }
+                      },
                     );
                     if (!res.ok) {
                       const data = await res.json().catch(() => ({}));
                       throw new Error(data.error || `Request failed (${res.status})`);
                     }
+
+                    moveSelectedStory("REJECTED");
+                    setSelectedStory(null);
                     setModalOpen(false);
                   } catch (err) {
                     setToast({
@@ -282,12 +353,15 @@ export default function Home() {
                         headers: {
                           Authorization: `Bearer ${token}`,
                         },
-                      }
+                      },
                     );
                     if (!res.ok) {
                       const data = await res.json().catch(() => ({}));
                       throw new Error(data.error || `Request failed (${res.status})`);
                     }
+
+                    moveSelectedStory("APPROVED");
+                    setSelectedStory(null);
                     setModalOpen(false);
                   } catch (err) {
                     setToast({
@@ -308,7 +382,14 @@ export default function Home() {
       </ComposedModal>
 
       {toast && (
-        <div style={{ position: "fixed", right: "1rem", bottom: "1rem", zIndex: 9999 }}>
+        <div
+          style={{
+            position: "fixed",
+            right: "1rem",
+            bottom: "1rem",
+            zIndex: 9999,
+          }}
+        >
           <ToastNotification
             kind={toast.kind}
             title={toast.title}
