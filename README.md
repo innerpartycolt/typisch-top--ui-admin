@@ -16,6 +16,27 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+API target in local dev:
+
+- Default and intended setup:
+  the localhost UI talks to the deployed `local` AWS API at
+  `https://api-local.typisch.top`
+- You do not need `.env.local` for normal local frontend development against the
+  AWS `local` environment
+- Use `.env.local` only if you want to override the backend target explicitly
+- Example explicit override back to the AWS `local` environment:
+
+```bash
+NEXT_PUBLIC_API_ORIGIN=https://api-local.typisch.top
+```
+
+- If you ever run a truly local backend later, then set it to that local origin
+  instead, for example:
+
+```bash
+NEXT_PUBLIC_API_ORIGIN=http://localhost:3001
+```
+
 You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.

@@ -19,16 +19,18 @@ import {
   ToastNotification,
 } from "@carbon/react";
 
+import {
+  getAccessToken,
+  getApiOrigin,
+  isLocalHost,
+  startLocalLogin,
+} from "../lib/auth";
+
 const STATUS_TABS = [
   { key: "PENDING", label: "Pending" },
   { key: "APPROVED", label: "Approved" },
   { key: "REJECTED", label: "Discarded" },
 ];
-
-function getAccessToken() {
-  const idMatch = document.cookie.match(/(?:^|; )id_token_ui=([^;]+)/);
-  return idMatch ? decodeURIComponent(idMatch[1]) : "";
-}
 
 function formatViennaTime(epochSeconds) {
   if (!epochSeconds) return "";
@@ -43,6 +45,10 @@ function formatViennaTime(epochSeconds) {
 function truncateText(text, maxLength = 100) {
   if (!text) return "";
   return text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
+}
+
+function getStoryImages(story) {
+  return Array.isArray(story?.images) ? story.images : [];
 }
 
 function toEpochSeconds(value) {
@@ -79,6 +85,7 @@ function buildRows(items) {
     user_id: item.user_id,
     created_at: formatViennaTime(item.created_at),
     updated_at: formatViennaTime(item.updated_at),
+    media_count: getStoryImages(item).length,
     text: truncateText(item.text),
   }));
 }
@@ -92,12 +99,18 @@ export default function Home() {
   const [modalOpen, setModalOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [toast, setToast] = useState(null);
+  const [imageUrls, setImageUrls] = useState([]);
+  const [imagesLoading, setImagesLoading] = useState(false);
+  const [imagesError, setImagesError] = useState("");
+  const [localLoginLoading, setLocalLoginLoading] = useState(false);
+  const [localLoginRequired, setLocalLoginRequired] = useState(false);
 
   const headers = useMemo(
     () => [
       { key: "user_id", header: "User" },
       { key: "created_at", header: "Created" },
       { key: "updated_at", header: "Updated" },
+      { key: "media_count", header: "Media" },
       { key: "text", header: "Text" },
     ],
     [],
@@ -150,6 +163,15 @@ export default function Home() {
     const status = STATUS_TABS[activeIndex].key;
     const token = getAccessToken();
     if (!token) {
+      if (isLocalHost()) {
+        setLocalLoginRequired(true);
+        setLoading(false);
+        setError("");
+        setToast(null);
+        return;
+      }
+
+      setLocalLoginRequired(false);
       setError("Missing access token. Please log in again.");
       setToast({
         kind: "error",
@@ -159,9 +181,10 @@ export default function Home() {
       return;
     }
 
+    setLocalLoginRequired(false);
     setLoading(true);
     setError("");
-    fetch(`https://api.typisch.top/stories?status=${status}`, {
+    fetch(`${getApiOrigin()}/stories?status=${status}`, {
       headers: {
         Authorization: `Bearer ${token}`,
       },
@@ -188,8 +211,113 @@ export default function Home() {
       .finally(() => setLoading(false));
   }, [activeIndex]);
 
+  useEffect(() => {
+    let cancelled = false;
+    let createdUrls = [];
+
+    setImageUrls((prev) => {
+      prev.forEach((url) => URL.revokeObjectURL(url));
+      return [];
+    });
+    setImagesError("");
+
+    const images = getStoryImages(selectedStory);
+    if (!modalOpen || !selectedStory || images.length === 0) {
+      setImagesLoading(false);
+      return () => {
+        createdUrls.forEach((url) => URL.revokeObjectURL(url));
+      };
+    }
+
+    const token = getAccessToken();
+    if (!token) {
+      setImagesLoading(false);
+      setImagesError("Missing access token. Please log in again.");
+      return () => {
+        createdUrls.forEach((url) => URL.revokeObjectURL(url));
+      };
+    }
+
+    setImagesLoading(true);
+
+    (async () => {
+      try {
+        createdUrls = await Promise.all(
+          images.map(async (_, index) => {
+            const res = await fetch(
+              `${getApiOrigin()}/stories/${selectedStory.story_id}/media/${index}`,
+              {
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                },
+              },
+            );
+            if (!res.ok) {
+              const fallbackMessage = `Failed to load image ${index + 1}.`;
+              const text = await res.text().catch(() => "");
+              throw new Error(text || fallbackMessage);
+            }
+
+            const blob = await res.blob();
+            return URL.createObjectURL(blob);
+          }),
+        );
+
+        if (cancelled) {
+          createdUrls.forEach((url) => URL.revokeObjectURL(url));
+          return;
+        }
+
+        setImageUrls(createdUrls);
+      } catch (err) {
+        createdUrls.forEach((url) => URL.revokeObjectURL(url));
+        if (!cancelled) {
+          setImagesError(err.message || "Failed to load images.");
+        }
+      } finally {
+        if (!cancelled) {
+          setImagesLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      createdUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, [modalOpen, selectedStory]);
+
   return (
     <div style={{ padding: "2rem" }}>
+      {localLoginRequired ? (
+        <div style={{ display: "grid", gap: "1rem", maxWidth: "32rem" }}>
+          <h1>Local sign-in required</h1>
+          <p>
+            The localhost UI does not go through CloudFront edge auth. Sign in
+            once here to get a local dev token.
+          </p>
+          <div>
+            <Button
+              kind="primary"
+              disabled={localLoginLoading}
+              onClick={async () => {
+                setLocalLoginLoading(true);
+                setError("");
+                try {
+                  await startLocalLogin();
+                } catch (err) {
+                  setError(err.message || "Failed to start local sign-in.");
+                  setLocalLoginLoading(false);
+                }
+              }}
+            >
+              Sign in
+            </Button>
+          </div>
+          {error && <div>{error}</div>}
+        </div>
+      ) : (
+        <>
       <h1 style={{ marginBottom: "1rem" }}>Stories: {currentRows.length}</h1>
       <ButtonSet style={{ marginBottom: "1rem" }}>
         {STATUS_TABS.map((tab, idx) => (
@@ -290,9 +418,46 @@ export default function Home() {
               <strong>User:</strong> {selectedStory?.user_id || ""}
             </div>
             <div>
+              <strong>Media:</strong> {getStoryImages(selectedStory).length}
+            </div>
+            <div>
               <strong>Text:</strong>
             </div>
             <div style={{ whiteSpace: "pre-wrap" }}>{selectedStory?.text || ""}</div>
+            {getStoryImages(selectedStory).length > 0 && (
+              <>
+                <div>
+                  <strong>Images:</strong>
+                </div>
+                {imagesLoading ? (
+                  <InlineLoading description="Loading images..." />
+                ) : imagesError ? (
+                  <div>{imagesError}</div>
+                ) : (
+                  <div
+                    style={{
+                      display: "grid",
+                      gap: "0.75rem",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                    }}
+                  >
+                    {imageUrls.map((url, index) => (
+                      <img
+                        key={`${selectedStory?.story_id || "story"}-${index}`}
+                        src={url}
+                        alt={`Story image ${index + 1}`}
+                        style={{
+                          width: "100%",
+                          borderRadius: "8px",
+                          border: "1px solid #c6c6c6",
+                          objectFit: "cover",
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </ModalBody>
         <ModalFooter>
@@ -308,7 +473,7 @@ export default function Home() {
                   setActionLoading(true);
                   try {
                     const res = await fetch(
-                      `https://api.typisch.top/stories/${selectedStory.story_id}/decline`,
+                      `${getApiOrigin()}/stories/${selectedStory.story_id}/decline`,
                       {
                         method: "POST",
                         headers: {
@@ -347,7 +512,7 @@ export default function Home() {
                   setActionLoading(true);
                   try {
                     const res = await fetch(
-                      `https://api.typisch.top/stories/${selectedStory.story_id}/approve`,
+                      `${getApiOrigin()}/stories/${selectedStory.story_id}/approve`,
                       {
                         method: "POST",
                         headers: {
@@ -398,6 +563,8 @@ export default function Home() {
             onCloseButtonClick={() => setToast(null)}
           />
         </div>
+      )}
+        </>
       )}
     </div>
   );

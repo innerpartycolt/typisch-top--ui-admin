@@ -10,5 +10,11 @@ module.exports = {
       awsRegion: "eu-central-1",
       awsProfile: "percival",
     },
+    prod: {
+      s3Bucket: "typischtop-prod-ui-admin",
+      cloudfrontDistributionId: "E2O08TT9JWU3Y3",
+      awsRegion: "eu-central-1",
+      awsProfile: "percival",
+    },
   },
 };
